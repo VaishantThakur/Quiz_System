@@ -1,0 +1,13 @@
+{
+    "learner": "Vaishant",
+    "answers": [
+        {
+            "question_id": 1,
+            "option_id": 1
+        },
+        {
+            "question_id": 2,
+            "option_ids": [3, 4]
+        }
+    ]
+}

@@ -1,0 +1,25 @@
+{
+    "title": "Sample Physics Quiz",
+    "pass_mark": 1,
+    "questions": [
+        {
+            "text": "What is the SI unit of force?",
+            "order": 1,
+            "answer_type": "single",
+            "options": [
+                {
+                    "text": "Newton",
+                    "order": 1,
+                    "is_correct": true,
+                    "feedback": "Correct unit of force."
+                },
+                {
+                    "text": "Joule",
+                    "order": 2,
+                    "is_correct": false,
+                    "feedback": "Joule measures energy."
+                }
+            ]
+        }
+    ]
+}
