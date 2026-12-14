@@ -1,23 +1,72 @@
-from rest_framework import generics
+﻿from django.shortcuts import get_object_or_404
+from rest_framework import generics, status
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from rest_framework.exceptions import ValidationError
+
 from .models import Quiz
-from .serializers import QuizSerializer
+from .serializers import (
+    QuizSerializer,
+    LearnerQuizSerializer,
+    AttemptSubmissionSerializer,
+    AttemptResultSerializer,
+    AttemptHistorySerializer
+)
+from .services import submit_attempt, get_attempt_history
 
 
-# Handle POST requests to create a new quiz.
 class QuizCreateView(generics.CreateAPIView):
-
-    # Specify which database model we are working with.
     queryset = Quiz.objects.all()
-
-    # Specify which serializer handles the data.
     serializer_class = QuizSerializer
 
 
-# Handle GET requests to retrieve an existing quiz.
 class QuizDetailView(generics.RetrieveAPIView):
-
-    # Retrieve the quiz along with its questions and options.
-    # Prefetching reduces unnecessary database queries.
     queryset = Quiz.objects.prefetch_related("questions__options")
-
     serializer_class = QuizSerializer
+
+
+class LearnerQuizView(generics.RetrieveAPIView):
+    queryset = Quiz.objects.prefetch_related("questions__options")
+    serializer_class = LearnerQuizSerializer
+
+
+class QuizAttemptView(APIView):
+
+    # Submit and score a new attempt.
+    def post(self, request, pk):
+        quiz = get_object_or_404(Quiz, pk=pk)
+
+        serializer = AttemptSubmissionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        result = submit_attempt(quiz, serializer.validated_data)
+        result_serializer = AttemptResultSerializer(result)
+
+        return Response(
+            result_serializer.data,
+            status=status.HTTP_201_CREATED
+        )
+
+    # Retrieve previous attempts for a specific learner.
+    def get(self, request, pk):
+        quiz = get_object_or_404(Quiz, pk=pk)
+
+        learner_name = request.query_params.get("learner")
+
+        # A learner name must be supplied.
+        if not learner_name or not learner_name.strip():
+            raise ValidationError({
+                "learner": "A learner name is required."
+            })
+
+        # Apply the same username validation used during submission.
+        learner_field = AttemptSubmissionSerializer().fields["learner"]
+        learner_name = learner_field.run_validation(learner_name)
+
+        history = get_attempt_history(quiz, learner_name)
+        serializer = AttemptHistorySerializer(history)
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK
+        )

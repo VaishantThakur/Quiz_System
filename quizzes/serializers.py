@@ -2,163 +2,164 @@ from rest_framework import serializers
 from django.db import transaction
 from .models import Quiz, Question, Option
 
-
-# Serializer for individual options.
 class OptionSerializer(serializers.ModelSerializer):
-
-    # Require the user to specify whether an option is correct.
     is_correct = serializers.BooleanField(required=True)
-
     class Meta:
         model = Option
+        fields = ['id', 'text', 'order', 'is_correct', 'feedback']
+        read_only_fields = ['id']
 
-        fields = [
-            "id",
-            "text",
-            "order",
-            "is_correct",
-            "feedback"
-        ]
-
-        # The database generates the ID automatically.
-        read_only_fields = ["id"]
-
-
-# Serializer for individual questions.
 class QuestionSerializer(serializers.ModelSerializer):
-
-    # A question contains multiple options.
-    # Enforce a minimum of 2 and a maximum of 10 options.
-    options = OptionSerializer(
-        many=True,
-        min_length=2,
-        max_length=10
-    )
-
+    options = OptionSerializer(many=True, min_length=2, max_length=10)
     class Meta:
         model = Question
-
-        fields = [
-            "id",
-            "text",
-            "order",
-            "answer_type",
-            "options"
-        ]
-
-        read_only_fields = ["id"]
-
-    # Validate the relationship between answer type
-    # and the number of correct options.
+        fields = ['id', 'text', 'order', 'answer_type', 'options']
+        read_only_fields = ['id']
     def validate(self, attrs):
+        # Count correct options before any database writes.
+        count = sum(option['is_correct'] for option in attrs['options'])
+        if attrs['answer_type'] == Question.AnswerType.SINGLE and count != 1:
+            raise serializers.ValidationError({'options': 'Single-answer questions require exactly one correct option.'})
+        if attrs['answer_type'] == Question.AnswerType.MULTIPLE and not 0 < count < len(attrs['options']):
+            raise serializers.ValidationError({'options': 'Multiple-answer questions require at least one correct and one wrong option.'})
+        return attrs
 
-        options = attrs["options"]
-        answer_type = attrs["answer_type"]
+class QuizSerializer(serializers.ModelSerializer):
+    questions = QuestionSerializer(many=True, min_length=1, max_length=50)
+    pass_mark = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    class Meta:
+        model = Quiz
+        fields = ['id', 'title', 'pass_mark', 'questions']
+        read_only_fields = ['id']
+    def validate(self, attrs):
+        mark = attrs.get('pass_mark')
+        if mark is not None and mark > len(attrs['questions']):
+            raise serializers.ValidationError({'pass_mark': 'Pass mark cannot exceed question count.'})
+        return attrs
+    @transaction.atomic
+    def create(self, validated_data):
+        # pop separates nested data from the fields of the parent model.
+        questions = validated_data.pop('questions')
+        quiz = Quiz.objects.create(**validated_data)
+        for data in questions:
+            options = data.pop('options')
+            question = Question.objects.create(quiz=quiz, **data)
+            for option in options:
+                Option.objects.create(question=question, **option)
+        return quiz
 
-        correct_count = 0
+# Separate read-only serializers omit answer keys and feedback.
+class LearnerOptionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Option
+        fields = ['id', 'text', 'order']
 
-        # Count the number of correct options.
-        for option in options:
-            if option["is_correct"]:
-                correct_count += 1
+class LearnerQuestionSerializer(serializers.ModelSerializer):
+    options = LearnerOptionSerializer(many=True, read_only=True)
+    class Meta:
+        model = Question
+        fields = ['id', 'text', 'order', 'answer_type', 'options']
 
-        wrong_count = len(options) - correct_count
+class LearnerQuizSerializer(serializers.ModelSerializer):
+    questions = LearnerQuestionSerializer(many=True, read_only=True)
+    class Meta:
+        model = Quiz
+        fields = ['id', 'title', 'pass_mark', 'questions']
 
-        # Single-answer questions must have
-        # exactly one correct option.
-        if answer_type == Question.AnswerType.SINGLE:
 
-            if correct_count != 1:
-                raise serializers.ValidationError({
-                    "options": "Single-answer questions must have exactly one correct option."
-                })
 
-        # Multiple-answer questions must have
-        # at least one correct and one incorrect option.
-        elif answer_type == Question.AnswerType.MULTIPLE:
+# Step 4: Attempt submission serializers
+class SubmittedAnswerSerializer(serializers.Serializer):
+    question_id = serializers.IntegerField(min_value=1)
 
-            if correct_count < 1 or wrong_count < 1:
-                raise serializers.ValidationError({
-                    "options": "Multiple-answer questions must have at least one correct and one wrong option."
-                })
+    option_id = serializers.IntegerField(
+        min_value=1,
+        required=False
+    )
+
+    option_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        allow_empty=True
+    )
+
+    def validate(self, attrs):
+        has_single = "option_id" in attrs
+        has_multiple = "option_ids" in attrs
+
+        if has_single and has_multiple:
+            raise serializers.ValidationError(
+                "Use either option_id or option_ids, not both."
+            )
+
+        if not has_single and not has_multiple:
+            raise serializers.ValidationError(
+                "An answer must contain option_id or option_ids."
+            )
 
         return attrs
 
 
-# Serializer for the entire quiz.
-class QuizSerializer(serializers.ModelSerializer):
+class AttemptSubmissionSerializer(serializers.Serializer):
+    learner = serializers.RegexField(
+        regex=r"^[\w.@+-]+\Z",
+        max_length=150
+    )
 
-    # A quiz must contain between 1 and 50 questions.
-    questions = QuestionSerializer(
+    answers = SubmittedAnswerSerializer(
         many=True,
         min_length=1,
         max_length=50
     )
 
-    # The pass mark is optional.
-    # If provided, its minimum value is 1.
-    pass_mark = serializers.IntegerField(
-        required=False,
-        allow_null=True,
-        min_value=1
+
+class PickedOptionFeedbackSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    text = serializers.CharField()
+    is_correct = serializers.BooleanField()
+    feedback = serializers.CharField()
+
+
+class QuestionResultSerializer(serializers.Serializer):
+    question_id = serializers.IntegerField()
+    text = serializers.CharField()
+    is_correct = serializers.BooleanField()
+
+    picked_option_ids = serializers.ListField(
+        child=serializers.IntegerField()
     )
 
-    class Meta:
-        model = Quiz
+    correct_option_ids = serializers.ListField(
+        child=serializers.IntegerField()
+    )
 
-        fields = [
-            "id",
-            "title",
-            "pass_mark",
-            "questions"
-        ]
+    picked_options = PickedOptionFeedbackSerializer(many=True)
 
-        read_only_fields = ["id"]
 
-    # Validate the pass mark against the number of questions.
-    def validate(self, attrs):
+class AttemptResultSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    quiz_id = serializers.IntegerField()
+    learner = serializers.CharField()
+    score = serializers.IntegerField()
+    passed = serializers.BooleanField()
+    created_at = serializers.DateTimeField()
+    answers = QuestionResultSerializer(many=True)
 
-        questions = attrs["questions"]
-        pass_mark = attrs.get("pass_mark")
 
-        question_count = len(questions)
 
-        if pass_mark is not None:
+# Step 5: Attempt history serializers
+class AttemptHistoryItemSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    score = serializers.IntegerField()
+    passed = serializers.BooleanField()
+    created_at = serializers.DateTimeField()
 
-            if pass_mark > question_count:
-                raise serializers.ValidationError({
-                    "pass_mark": "Pass mark cannot exceed the number of questions."
-                })
 
-        return attrs
+class AttemptHistorySerializer(serializers.Serializer):
+    quiz_id = serializers.IntegerField()
+    learner = serializers.CharField()
+    total_attempts = serializers.IntegerField()
+    best_score = serializers.IntegerField(allow_null=True)
+    passed = serializers.BooleanField()
+    attempts = AttemptHistoryItemSerializer(many=True)
 
-    # Atomic transaction ensures that either everything
-    # is saved successfully or nothing is saved.
-    @transaction.atomic
-    def create(self, validated_data):
-
-        # Extract the nested question data.
-        questions_data = validated_data.pop("questions")
-
-        # Create the quiz using the remaining data.
-        quiz = Quiz.objects.create(**validated_data)
-
-        # Create each question belonging to the quiz.
-        for question_data in questions_data:
-
-            options_data = question_data.pop("options")
-
-            question = Question.objects.create(
-                quiz=quiz,
-                **question_data
-            )
-
-            # Create each option belonging to the question.
-            for option_data in options_data:
-
-                Option.objects.create(
-                    question=question,
-                    **option_data
-                )
-
-        return quiz
